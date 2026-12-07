@@ -9,13 +9,14 @@
   <link rel="stylesheet" href="{% static 'clinic/style.css' %}">
 </head>
 <body>
-  <header class="site-header">
+  <header class="site-header no-print">
     <div class="inner">
       <a class="brand" href="{% url 'home' %}">Hospital Queue</a>
       <nav class="nav">
         {% if user.is_authenticated %}
           {% if user.is_staff %}
             <a href="{% url 'dashboard' %}">Queue dashboard</a>
+            <a href="{% url 'report' %}">Daily report</a>
             <a href="{% url 'admin:index' %}">Admin</a>
           {% else %}
             <a href="{% url 'book' %}">Book appointment</a>

@@ -147,6 +147,8 @@ def dashboard(request):
             "waiting": waiting,
             "finished": [a for a in appts if a.status in (Status.COMPLETED, Status.NO_SHOW, Status.CANCELLED)],
             "avg_minutes": round(services.avg_consult_minutes(doctor)),
+            "window": services.moving_average_window(),
+            "recent_text": ", ".join(f"{d:.0f}" for d in services.recent_durations(doctor)),
         })
     return render(request, "clinic/dashboard.html", context)
 
@@ -195,3 +197,21 @@ def walk_in(request):
     else:
         messages.error(request, " ".join(e for errs in form.errors.values() for e in errs))
     return redirect(_dashboard_url(doctor.pk))
+
+
+@staff_required
+def report(request):
+    doctors, _ = _staff_doctors(request.user)
+    try:
+        raw = request.GET.get("doctor")
+        doctor = doctors.filter(pk=raw).first() if raw else doctors.first()
+    except ValueError:
+        doctor = doctors.first()
+    try:
+        day = date_cls.fromisoformat(request.GET.get("date", ""))
+    except ValueError:
+        day = timezone.localdate()
+    context = {"doctors": doctors, "doctor": doctor, "day": day}
+    if doctor:
+        context["r"] = services.daily_report(doctor, day)
+    return render(request, "clinic/report.html", context)

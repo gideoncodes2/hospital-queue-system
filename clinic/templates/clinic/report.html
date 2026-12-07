@@ -1,0 +1,83 @@
+{% extends "clinic/base.html" %}
+{% block title %}Daily report{% endblock %}
+{% block content %}
+{% if not doctor %}
+  <h1>Daily report</h1>
+  <p>No doctors are set up yet.</p>
+{% else %}
+  <form method="get" class="card no-print">
+    <div class="row">
+      <div>
+        <label for="doctor">Doctor</label>
+        <select id="doctor" name="doctor">
+          {% for d in doctors %}<option value="{{ d.pk }}" {% if d.pk == doctor.pk %}selected{% endif %}>Dr {{ d.name }} ({{ d.department }})</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="date">Date</label><input id="date" type="date" name="date" value="{{ day|date:'Y-m-d' }}"></div>
+      <div><button class="btn" type="submit">Show report</button> <button class="btn quiet" type="button" onclick="window.print()">Print</button></div>
+    </div>
+  </form>
+
+  <h1>Daily report: Dr {{ doctor.name }}</h1>
+  <p class="muted">{{ doctor.department }}, {{ day|date:"l j F Y" }}</p>
+
+  <div class="report-grid">
+    <div class="card"><div class="stat">{{ r.total }}</div><div class="muted small">patients on the list</div></div>
+    <div class="card"><div class="stat">{{ r.completed }}</div><div class="muted small">consultations completed</div></div>
+    <div class="card"><div class="stat">{{ r.walk_ins }}</div><div class="muted small">walk-ins</div></div>
+    <div class="card"><div class="stat">{{ r.no_show }}</div><div class="muted small">no-shows</div></div>
+    <div class="card"><div class="stat">{{ r.cancelled }}</div><div class="muted small">cancelled</div></div>
+    <div class="card"><div class="stat">{{ r.still_waiting }}</div><div class="muted small">still waiting or in progress</div></div>
+  </div>
+
+  <section class="card">
+    <h2>Consultation times</h2>
+    {% if r.avg_duration %}
+      <table>
+        <tbody>
+          <tr><th>Average consultation (whole day)</th><td>{{ r.avg_duration|floatformat:1 }} min</td></tr>
+          <tr><th>Shortest and longest</th><td>{{ r.min_duration|floatformat:0 }} min and {{ r.max_duration|floatformat:0 }} min</td></tr>
+          <tr><th>Moving average now (last {{ r.window }})</th><td>{{ r.moving_average|floatformat:1 }} min{% if r.recent %} from {% for d in r.recent %}{{ d|floatformat:0 }}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}</td></tr>
+          {% if r.avg_wait is not None %}
+          <tr><th>Average wait before consultation</th><td>{{ r.avg_wait|floatformat:0 }} min (longest {{ r.longest_wait|floatformat:0 }} min)</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted">No completed consultations yet on this day.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Text messages</h2>
+    <p>{{ r.sms_total }} sent, {{ r.sms_delivered }} delivered.
+      {% for label, n in r.sms_by_kind %}{{ label }}: {{ n }}{% if not forloop.last %}. {% endif %}{% endfor %}</p>
+  </section>
+
+  <section class="card">
+    <h2>Patient list</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Ticket</th><th>Patient</th><th>Type</th><th>Slot</th><th>Status</th><th>Started</th><th>Finished</th><th>Length</th><th>Wait</th></tr></thead>
+        <tbody>
+        {% for row in r.rows %}
+          <tr>
+            <td>{{ row.appt.ticket }}</td>
+            <td>{{ row.appt.patient.full_name }}</td>
+            <td>{% if row.appt.is_walk_in %}Walk-in{% else %}Booked{% endif %}</td>
+            <td>{% if row.appt.slot_time %}{{ row.appt.slot_time|time:"H:i" }}{% else %}-{% endif %}</td>
+            <td>{{ row.appt.get_status_display }}</td>
+            <td>{% if row.appt.consult_start %}{{ row.appt.consult_start|time:"H:i" }}{% else %}-{% endif %}</td>
+            <td>{% if row.appt.consult_end %}{{ row.appt.consult_end|time:"H:i" }}{% else %}-{% endif %}</td>
+            <td>{% if row.duration %}{{ row.duration|floatformat:0 }} min{% else %}-{% endif %}</td>
+            <td>{% if row.wait is not None %}{{ row.wait|floatformat:0 }} min{% else %}-{% endif %}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="9" class="muted">No patients on this day.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endif %}
+{% endblock %}

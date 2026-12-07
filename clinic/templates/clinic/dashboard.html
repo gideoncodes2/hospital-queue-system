@@ -18,7 +18,11 @@
         </select>
       </form>
     {% endif %}
-    <div><div class="stat">{{ avg_minutes }} min</div><div class="muted small">average consultation. Used for every wait estimate.</div></div>
+    <div>
+      <div class="stat">{{ avg_minutes }} min</div>
+      <div class="muted small">moving average of the last {{ window }} consultations{% if recent_text %} ({{ recent_text }} min){% endif %}. Used for every wait estimate.</div>
+      <a class="btn quiet small" style="margin-top:.4rem" href="{% url 'report' %}?doctor={{ doctor.pk }}">Daily report</a>
+    </div>
   </div>
 
   {% if current %}

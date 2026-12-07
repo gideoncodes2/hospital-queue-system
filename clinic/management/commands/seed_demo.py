@@ -13,9 +13,13 @@ Status = Appointment.Status
 class Command(BaseCommand):
     help = "Create demo departments, doctors, patients and a live queue for today."
 
+    def add_arguments(self, parser):
+        parser.add_argument("--password", help="Password for every demo account (use this on a public site).")
+
     def handle(self, *args, **options):
+        demo_pw = options["password"] or "demo1234"
         if not User.objects.filter(username="admin").exists():
-            User.objects.create_superuser("admin", password="admin1234")
+            User.objects.create_superuser("admin", password=options["password"] or "admin1234")
 
         general, _ = Department.objects.get_or_create(name="General Outpatient")
         Department.objects.get_or_create(name="Paediatrics")
@@ -23,7 +27,7 @@ class Command(BaseCommand):
 
         staff, created = User.objects.get_or_create(username="dr.achieng", defaults={"is_staff": True})
         if created:
-            staff.set_password("demo1234")
+            staff.set_password(demo_pw)
             staff.save()
         doctor, _ = Doctor.objects.get_or_create(
             name="Achieng Otieno", department=general, defaults={"user": staff, "default_consult_minutes": 12}
@@ -44,7 +48,7 @@ class Command(BaseCommand):
         for name, phone in people:
             user, made = User.objects.get_or_create(username=phone)
             if made:
-                user.set_password("demo1234")
+                user.set_password(demo_pw)
                 user.save()
             patient, _ = Patient.objects.get_or_create(phone=phone, defaults={"full_name": name, "user": user})
             patients.append(patient)

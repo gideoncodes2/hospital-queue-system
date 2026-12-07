@@ -146,6 +146,21 @@ class AlertTests(QueueTests):
         self.assertEqual(delay.count(), 1)
         self.assertIn("running late", delay.first().message)
 
+    def test_delay_update_even_when_pushed_past_the_alert_window(self):
+        services.process_alerts(now=self.base)               # patients 0, 1, 2 told "near"
+        self.doctor.default_consult_minutes = 30             # the clinic is suddenly twice as slow
+        self.doctor.save()
+        services.process_alerts(now=self.base)
+        delay = Notification.objects.filter(kind="delay", appointment=self.appts[2])
+        self.assertEqual(delay.count(), 1)                   # wait is now 60 min, still told
+        self.assertFalse(Notification.objects.filter(kind="near", appointment=self.appts[3]).exists())
+
+    def test_walk_in_is_not_sent_a_second_text_straight_away(self):
+        quiet = Doctor.objects.create(name="Quiet", department=self.doctor.department)
+        walk = services.add_walk_in(make_patient(98), quiet)   # empty queue, so the wait is 0
+        services.process_alerts()
+        self.assertEqual(Notification.objects.filter(appointment=walk).count(), 1)  # confirmation only
+
     def test_small_changes_do_not_spam(self):
         services.process_alerts(now=self.base)
         self.assertEqual(services.process_alerts(now=self.base + timedelta(minutes=2)), 0)
@@ -217,3 +232,103 @@ class ViewTests(TestCase):
         appt = services.add_walk_in(make_patient(1), other)
         self.client.login(username="dr", password="pw12345")
         self.assertEqual(self.client.post(reverse("appt_action", args=[appt.pk, "start"])).status_code, 403)
+
+
+class MovingAverageTests(TestCase):
+    """The estimate uses a simple moving average of the most recent consultations."""
+
+    def setUp(self):
+        self.doctor = Doctor.objects.create(
+            name="Avg", department=Department.objects.create(name="General"), default_consult_minutes=15
+        )
+        self.start = timezone.localtime().replace(hour=8, minute=0, second=0, microsecond=0)
+        self.count = 0
+
+    def add(self, minutes):
+        """Add one completed consultation of the given length, finishing later than the previous one."""
+        start = self.start + timedelta(minutes=40 * self.count)
+        self.count += 1
+        return Appointment.objects.create(
+            patient=make_patient(500 + self.count), doctor=self.doctor, date=start.date(),
+            slot_time=start.time(), sort_time=start, queue_number=self.count, status=Status.COMPLETED,
+            consult_start=start, consult_end=start + timedelta(minutes=minutes),
+        )
+
+    def test_default_until_three_consultations_are_timed(self):
+        self.add(30)
+        self.add(30)
+        self.assertEqual(services.avg_consult_minutes(self.doctor), 15.0)
+
+    def test_window_slides_so_old_consultations_drop_out(self):
+        for minutes in [12, 15, 11, 14, 13]:
+            self.add(minutes)
+        self.assertAlmostEqual(services.avg_consult_minutes(self.doctor), 13.0)   # (12+15+11+14+13)/5
+        self.add(25)                                                               # the 12 drops out
+        self.assertAlmostEqual(services.avg_consult_minutes(self.doctor), 15.6)    # (15+11+14+13+25)/5
+        self.assertEqual(services.recent_durations(self.doctor), [15, 11, 14, 13, 25])
+
+    def test_window_size_is_configurable(self):
+        for minutes in [10, 10, 10, 10, 10, 30]:
+            self.add(minutes)
+        self.assertAlmostEqual(services.avg_consult_minutes(self.doctor), 14.0)    # last 5: 10,10,10,10,30
+        with override_settings(MOVING_AVERAGE_WINDOW=3):
+            self.assertAlmostEqual(services.avg_consult_minutes(self.doctor), (10 + 10 + 30) / 3)
+
+    def test_mis_clicks_under_one_minute_are_ignored(self):
+        for minutes in [10, 10, 10]:
+            self.add(minutes)
+        blip = self.add(0.2)
+        self.assertNotIn(blip.consult_minutes, services.recent_durations(self.doctor))
+        self.assertAlmostEqual(services.avg_consult_minutes(self.doctor), 10.0)
+
+    def test_estimate_follows_the_moving_average(self):
+        for minutes in [10, 10, 10]:
+            self.add(minutes)
+        now = timezone.now()
+        ahead = [Appointment.objects.create(
+            patient=make_patient(700 + i), doctor=self.doctor, date=timezone.localdate(),
+            sort_time=now - timedelta(minutes=10 - i), queue_number=50 + i, status=Status.CHECKED_IN,
+            is_walk_in=True, checked_in_at=now) for i in range(3)]
+        me = Appointment.objects.create(
+            patient=make_patient(799), doctor=self.doctor, date=timezone.localdate(), sort_time=now,
+            queue_number=60, status=Status.CHECKED_IN, is_walk_in=True, checked_in_at=now)
+        self.assertEqual(services.queue_status(me, now=now).wait_minutes, 30)       # 3 ahead x 10 min
+        self.add(40)                                                                # doctor slows down
+        # window is now 10, 10, 10, 40 -> average 17.5, so 3 x 17.5 = 52.5, rounded up to 53
+        self.assertEqual(services.queue_status(me, now=now).wait_minutes, 53)
+
+
+class ReportTests(TestCase):
+    def setUp(self):
+        self.doctor = Doctor.objects.create(name="Rep", department=Department.objects.create(name="General"))
+        self.day = timezone.localdate()
+        base = timezone.localtime().replace(hour=8, minute=0, second=0, microsecond=0)
+        for i, minutes in enumerate([10, 20]):
+            start = base + timedelta(minutes=30 * i)
+            Appointment.objects.create(
+                patient=make_patient(900 + i), doctor=self.doctor, date=self.day, slot_time=start.time(),
+                sort_time=start, queue_number=i + 1, status=Status.COMPLETED, checked_in_at=start,
+                consult_start=start + timedelta(minutes=5), consult_end=start + timedelta(minutes=5 + minutes))
+        Appointment.objects.create(
+            patient=make_patient(950), doctor=self.doctor, date=self.day, slot_time=None, sort_time=base,
+            queue_number=3, status=Status.NO_SHOW, is_walk_in=True)
+
+    def test_report_numbers(self):
+        r = services.daily_report(self.doctor, self.day)
+        self.assertEqual((r["total"], r["completed"], r["no_show"], r["walk_ins"]), (3, 2, 1, 1))
+        self.assertAlmostEqual(r["avg_duration"], 15.0)
+        self.assertEqual((r["min_duration"], r["max_duration"]), (10, 20))
+        self.assertAlmostEqual(r["avg_wait"], 5.0)
+
+    def test_report_page_is_staff_only(self):
+        self.assertEqual(self.client.get(reverse("report")).status_code, 302)
+        User.objects.create_user("nurse", password="pw12345", is_staff=True)
+        self.client.login(username="nurse", password="pw12345")
+        response = self.client.get(reverse("report"))
+        self.assertContains(response, "Daily report")
+        self.assertContains(response, "Moving average now")
+
+    def test_dashboard_shows_the_moving_average(self):
+        User.objects.create_user("nurse", password="pw12345", is_staff=True)
+        self.client.login(username="nurse", password="pw12345")
+        self.assertContains(self.client.get(reverse("dashboard")), "moving average of the last 5")

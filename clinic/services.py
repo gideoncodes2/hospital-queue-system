@@ -112,6 +112,10 @@ def add_walk_in(patient, doctor):
         f"You are in the queue for Dr {doctor.name}. Queue number {appt.ticket}. "
         f"Estimated wait: about {status.wait_minutes} min.",
     )
+    if status.wait_minutes <= settings.ALERT_MINUTES_BEFORE:
+        # This message already told them their time, so skip the separate "turn is near" text.
+        appt.notified_expected_start = status.expected_start
+        appt.save(update_fields=["notified_expected_start"])
     return appt
 
 
@@ -166,16 +170,35 @@ def cancel_appointment(appt):
 # --------------------------------------------------------------------------
 # Consultation time and wait estimates
 # --------------------------------------------------------------------------
-def avg_consult_minutes(doctor, sample=20, min_samples=3):
-    """Average length of the doctor's most recent timed consultations.
+def moving_average_window():
+    """How many of the most recent consultations the moving average covers."""
+    return max(int(getattr(settings, "MOVING_AVERAGE_WINDOW", 5)), 1)
 
-    Falls back to the doctor's default until enough real data exists.
+
+def recent_durations(doctor, window=None):
+    """Lengths (minutes) of the doctor's last `window` timed consultations, oldest first.
+
+    Consultations under one minute are ignored: they are almost always a mis-click.
     """
+    window = window or moving_average_window()
     recent = Appointment.objects.filter(
         doctor=doctor, status=Status.COMPLETED,
         consult_start__isnull=False, consult_end__isnull=False,
-    ).order_by("-consult_end")[:sample]
-    durations = [a.consult_minutes for a in recent if a.consult_minutes >= 1]
+    ).order_by("-consult_end")[:window * 5]
+    durations = [a.consult_minutes for a in recent if a.consult_minutes >= 1][:window]
+    return list(reversed(durations))
+
+
+def avg_consult_minutes(doctor, min_samples=3):
+    """Simple moving average of the doctor's most recent consultation lengths.
+
+        average = (sum of the last N durations) / N        (N = moving_average_window())
+
+    Each time a consultation finishes, the newest length enters the window and the
+    oldest drops out, so the estimate follows the doctor's current pace.
+    Until `min_samples` consultations have been timed, the doctor's default is used.
+    """
+    durations = recent_durations(doctor)
     if len(durations) < min_samples:
         return float(doctor.default_consult_minutes)
     return sum(durations) / len(durations)
@@ -247,9 +270,9 @@ def process_alerts(doctor=None, now=None):
     for appt in waiting:
         st = queue_status(appt, now)
         expected_local = timezone.localtime(st.expected_start).strftime("%H:%M")
-        if st.wait_minutes > settings.ALERT_MINUTES_BEFORE:
-            continue
         if appt.notified_expected_start is None:
+            if st.wait_minutes > settings.ALERT_MINUTES_BEFORE:
+                continue   # not close enough to their turn yet
             notify(
                 appt, Kind.NEAR,
                 f"Your turn with Dr {appt.doctor.name} is near: about {st.wait_minutes} min "
@@ -285,3 +308,49 @@ def send_reminders(day=None):
         )
         sent += 1
     return sent
+
+
+# --------------------------------------------------------------------------
+# Daily report
+# --------------------------------------------------------------------------
+def daily_report(doctor, day):
+    """Summary of one doctor's day: counts, consultation times, waits and SMS sent."""
+    appts = list(
+        Appointment.objects.filter(doctor=doctor, date=day).select_related("patient").order_by("sort_time", "id")
+    )
+    rows, durations, waits = [], [], []
+    for a in appts:
+        wait = None
+        if a.consult_start:
+            arrived = a.checked_in_at or a.sort_time
+            wait = max((a.consult_start - max(arrived, a.sort_time)).total_seconds() / 60, 0)
+            if a.status == Status.COMPLETED:
+                waits.append(wait)
+        if a.status == Status.COMPLETED and a.consult_minutes:
+            durations.append(a.consult_minutes)
+        rows.append({"appt": a, "duration": a.consult_minutes, "wait": wait})
+
+    def count(*statuses):
+        return sum(1 for a in appts if a.status in statuses)
+
+    sms = Notification.objects.filter(appointment__doctor=doctor, appointment__date=day)
+    return {
+        "doctor": doctor, "day": day, "rows": rows,
+        "total": len(appts),
+        "completed": count(Status.COMPLETED),
+        "no_show": count(Status.NO_SHOW),
+        "cancelled": count(Status.CANCELLED),
+        "still_waiting": count(Status.BOOKED, Status.CHECKED_IN, Status.IN_CONSULTATION),
+        "walk_ins": sum(1 for a in appts if a.is_walk_in),
+        "avg_duration": sum(durations) / len(durations) if durations else None,
+        "min_duration": min(durations) if durations else None,
+        "max_duration": max(durations) if durations else None,
+        "avg_wait": sum(waits) / len(waits) if waits else None,
+        "longest_wait": max(waits) if waits else None,
+        "moving_average": avg_consult_minutes(doctor),
+        "window": moving_average_window(),
+        "recent": recent_durations(doctor),
+        "sms_total": sms.count(),
+        "sms_delivered": sms.filter(delivered=True).count(),
+        "sms_by_kind": [(label, sms.filter(kind=value).count()) for value, label in Notification.Kind.choices],
+    }

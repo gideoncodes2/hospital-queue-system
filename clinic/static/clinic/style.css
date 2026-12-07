@@ -147,3 +147,13 @@ td form { display: inline; }
 .hero .cta { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: 1rem; }
 .plain-list { padding-left: 1.2rem; max-width: 56ch; }
 .plain-list li { margin-bottom: .4rem; }
+
+.report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+.report-grid .card { margin: 0; }
+.report-grid .stat { font-size: 1.6rem; }
+@media print {
+  .no-print, .site-header, .btn { display: none !important; }
+  body { background: #fff; color: #000; }
+  .card { border: 1px solid #999; break-inside: avoid; }
+  main { padding: 0; max-width: none; }
+}
